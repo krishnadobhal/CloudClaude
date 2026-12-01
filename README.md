@@ -10,7 +10,7 @@ CLIProxyAPI documents Claude OAuth. Anthropic describes subscription OAuth as in
 
 ```mermaid
 flowchart TD
-    Client["Choose Work or Personal in your harness or terminal"]
+    Client["Choose an account in your harness or terminal"]
     Claude["Claude Code on your laptop"]
     Repo["Local repo: reads, edits, and tests"]
     Gateway["Linux gateway: Tailscale, NGINX, and CLIProxyAPI"]
@@ -35,6 +35,32 @@ curl.exe -fsS -H 'X-CloudClaude-Account: work' http://127.0.0.1:8317/healthz
 tailscale serve --bg http://127.0.0.1:8317
 ```
 
+## Quick setup: let Claude Code do it
+
+On the Linux host (or inside WSL), install Claude Code, open a terminal in this folder, and paste the prompt below. Claude first asks how many Claude accounts and PCs you have, then does the setup and stops only when you must sign in to a Claude account. It does not run `tailscale serve` or commit anything.
+
+```text
+Set up CloudClaude on this Linux host from README.md in this folder. First ask me two questions and wait for my answers: (a) which Claude accounts to add, as one short lowercase name per login (for example work, personal, team2), and (b) how many PCs will connect. Then run the commands yourself and stop only when I must act.
+
+1. Check Docker Engine 28+, Docker Compose v2, curl, jq and Tailscale. Install what is missing (Docker from Docker's official apt repo) and tell me what you installed.
+2. Create /etc/cloudclaude with a config /etc/cloudclaude/<account>.yaml (from gateway.example.yaml) and an oauth/<account> folder for every account. Generate one token per PC with `openssl rand -hex 32`. Put all tokens in every account's access.api-keys and save them to /etc/cloudclaude/pc1.token, pc2.token and so on (mode 0600). Never print a token. Tell me the file paths instead.
+3. Give every account its own gateway-<account> service in compose.yaml, copied from gateway-work and pointing at that account's config and oauth folder. Put every account except the first behind a compose profile. Add every account to the map in ingress.conf, then install it to /etc/cloudclaude/ingress.conf. Run `docker compose config --quiet` and pull the images.
+4. Sign in to each account in turn. Do NOT publish port 54545. Feed the callback to the login through a file instead, so a stale browser tab cannot break it:
+     : > /tmp/cc-login.in
+     (tail -n0 -f /tmp/cc-login.in | docker compose [--profile <account>] run --rm --no-deps -T gateway-<account> ./CLIProxyAPI -config /CLIProxyAPI/config.yaml -claude-login -no-browser) > /tmp/cc-login.log 2>&1 &
+   Show me the claude.ai URL from /tmp/cc-login.log. I will sign in (a private window for each new account) and paste you the http://localhost:54545/callback?... address from the browser. The page will say "refused to connect". That is expected. Append the address to /tmp/cc-login.in, confirm "Claude authentication successful", then `pkill -f 'tail -n0 -f /tmp/cc-login.in'`. Check that every account's oauth folder holds a different Claude account.
+5. Start every account and the ingress with `docker compose up -d` (add each `--profile`). Run `nginx -t`, check /healthz for every account, and list /v1/models.
+6. Run smoke-linux.sh for each account with model claude-haiku-4-5-20251001 and pc1's token (wrap it in `script -qec` so the token prompt gets input). Report PASS or FAIL per account. A 429 means that Claude account is rate-limited by Anthropic. Report it and do not treat it as a gateway failure.
+7. Finish by printing the `tailscale serve --bg http://127.0.0.1:8317` command for me to run, and the environment variables each PC needs for each account (token file paths, not values).
+```
+
+On WSL, keep one `wsl -d <distro> -u root -e sleep infinity` session open during setup. WSL stops an idle distro after about 20 seconds and kills background logins.
+
+Sign-in tips:
+- Close old claude.ai authorize tabs first. A stale tab that replays an old callback makes the login fail with `State mismatch`.
+- Use a private window for the second account, or the browser will reuse the first login.
+- The success page says "Powered by ChatGPT". This is a leftover in CLIProxyAPI's page template. The sign-in is still with Claude.
+
 ## 1. Set up your first account on Linux
 
 Use a Linux host with Docker Engine 28 or later, Docker Compose v2, Tailscale, Bash, curl, and jq. Copy the deployment files to the host and run these commands from the directory containing `compose.yaml`. Run the file creation commands only on first setup. [Docker port publishing](https://docs.docker.com/engine/network/port-publishing/)
@@ -46,7 +72,7 @@ sudo install -m 0600 gateway.example.yaml /etc/cloudclaude/work.yaml
 sudo nano /etc/cloudclaude/work.yaml
 ```
 
-Generate two independent 64-character lowercase hexadecimal tokens in your password manager, one per PC. Enter them under `access.api-keys` in the protected file. These are gateway tokens you generate yourself. Keep credentials out of Git, chat, and shell history.
+Generate one independent 64-character lowercase hexadecimal token per PC in your password manager. Enter them under `access.api-keys` in the protected file. These are gateway tokens you generate yourself. Keep credentials out of Git, chat, and shell history.
 
 Start the one-time Claude sign-in. The callback port is published on Linux loopback only while this command runs.
 
@@ -76,7 +102,7 @@ tailscale serve status
 tailscale funnel status
 ```
 
-Allow only your intended devices to reach the Linux host on TCP 443 using tailnet grants. Join both PCs and the Linux host to your tailnet. Confirm the address appears under Serve and is absent from Funnel. Ingress exposes the health, models, Messages, and token-counting routes. Requests with a missing or unknown account selector return HTTP 404. The management API and routine OAuth callback ports stay unexposed. [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) · [Tailscale grants](https://tailscale.com/kb/1324/grants)
+Allow only your intended devices to reach the Linux host on TCP 443 using tailnet grants. Join every PC and the Linux host to your tailnet. Confirm the address appears under Serve and is absent from Funnel. Ingress exposes the health, models, Messages, and token-counting routes. Requests with a missing or unknown account selector return HTTP 404. The management API and routine OAuth callback ports stay unexposed. [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) · [Tailscale grants](https://tailscale.com/kb/1324/grants)
 
 Use the HTTPS origin printed by Serve and a model ID available to your subscription. Enter a workstation token when prompted. The smoke test checks authenticated Messages, SSE, token counting, invalid credentials, and management isolation. Repeat after a restart to confirm the saved login survives.
 
@@ -94,7 +120,7 @@ On each workstation, check that `claude --version` works. In your harness, add a
 
 | Variable | Value |
 | --- | --- |
-| `ANTHROPIC_BASE_URL` | The same Serve HTTPS origin on both PCs, without a trailing slash or `/v1` |
+| `ANTHROPIC_BASE_URL` | The same Serve HTTPS origin on every PC, without a trailing slash or `/v1` |
 | `ANTHROPIC_AUTH_TOKEN` | The token for this PC, marked **Sensitive** |
 | `ANTHROPIC_API_KEY` | Empty, to clear any inherited API key |
 | `ANTHROPIC_CUSTOM_HEADERS` | `X-CloudClaude-Account: work` |
@@ -132,15 +158,15 @@ export PATH="/path/to/CloudClaude:$PATH"
 
 Open a new terminal and run `claude-gateway work` or `claude-gateway personal`. Pass extra Claude Code options after the account, for example `work --version`.
 
-## 4. Add another account
+## 4. Add more accounts
 
-Once Work passes, repeat the setup with `/etc/cloudclaude/personal.yaml`, `/etc/cloudclaude/oauth/personal`, and service `gateway-personal`. Sign in to the intended account in the browser. Start it with `sudo docker compose up -d gateway-personal` and run the smoke test with `single personal`. Compare the Work and Personal Messages trace indices. Each should stay stable when you repeat the check, and the two indices should differ.
+Once the first account passes, repeat the setup for each further account. Pick a lowercase name such as `personal` and create `/etc/cloudclaude/<name>.yaml` and `/etc/cloudclaude/oauth/<name>`. Copy a gateway service in `compose.yaml` to `gateway-<name>` pointing at those paths, with its own compose profile. Add `<name>` to the account map in `ingress.conf`, reinstall it to `/etc/cloudclaude/ingress.conf`, and recreate the ingress service. Sign in to the intended account in the browser, start the service with `sudo docker compose --profile <name> up -d`, and run the smoke test with `single <name>`. Compare the Messages trace index of each account. Each should stay stable when you repeat the check, and the indices should differ between accounts.
 
-Add **Gateway Personal** in your harness with its own local config directory and `ANTHROPIC_CUSTOM_HEADERS=X-CloudClaude-Account: personal`. Pick the desired provider in a new session. For further accounts, copy the Personal service with a new name, config path, and OAuth directory, then add its selector to the account map in `ingress.conf`. Reinstall the ingress config and recreate the ingress service.
+Add a **Gateway <Name>** provider in your harness for each account, with its own local config directory and `ANTHROPIC_CUSTOM_HEADERS=X-CloudClaude-Account: <name>`. Pick the desired provider in a new session.
 
-## Verify both local workstations
+## Verify every local workstation
 
-On each PC, run the local proof script with its own fresh path. Use `proof-pc2` on PC2.
+On each PC, run the local proof script with its own fresh path. Use `proof-pc2` on PC2, `proof-pc3` on PC3, and so on.
 
 ```powershell
 $proofPath = Join-Path $env:LOCALAPPDATA 'CloudClaude\proof-pc1'
@@ -153,7 +179,7 @@ Open the printed folder in your harness on that PC. Add the printed `X-CloudClau
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\Local-Proof.ps1 -Action Verify -Path $proofPath
 ```
 
-Compare each thread's reported hostname with its verifier output and check that the two Git diffs contain distinct markers. On Linux, match each printed proof ID to a successful Messages request with a trace. Remove the proof header from the provider when done and keep the account header.
+Compare each thread's reported hostname with its verifier output and check that the Git diffs contain distinct markers. On Linux, match each printed proof ID to a successful Messages request with a trace. Remove the proof header from the provider when done and keep the account header.
 
 ```bash
 PROOF_ID='<printed proof ID>'
