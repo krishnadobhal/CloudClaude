@@ -158,6 +158,20 @@ export PATH="/path/to/CloudClaude:$PATH"
 
 Open a new terminal and run `claude-gateway work` or `claude-gateway personal`. Pass extra Claude Code options after the account, for example `work --version`.
 
+## Use Claude Code in a browser (optional)
+
+The `webterm` service runs Claude Code in a container on the gateway host and shows it in a browser terminal ([ttyd](https://github.com/tsl0922/ttyd)). Any device on your tailnet can use it without installing anything. Work happens in a Docker volume (`/workspace`), not on your laptop, so clone a repo from inside the session.
+
+Create one more token for it. Add the same token to `access.api-keys` of every account you want to reach from the browser, then recreate those gateways. The browser login is user `claude` with this token as the password. `1000` is the container's `node` user.
+
+```bash
+openssl rand -hex 32 | sudo install -m 0400 -o 1000 -g 1000 /dev/stdin /etc/cloudclaude/web.token
+sudo docker compose --profile web up -d --build webterm
+tailscale serve --bg --https=8443 http://127.0.0.1:7681
+```
+
+Open `https://device.tailnet.ts.net:8443/?arg=work` and replace `work` with another account name to use that route. Do not use Funnel: this page gives a shell and your Claude subscription to whoever can log in. The container has no Docker socket, no capabilities, and a read-only root. Its Claude sign-in state lives in the `home` volume. Run `sudo docker compose --profile web down -v` to delete the workspace.
+
 ## 4. Add more accounts
 
 Once the first account passes, repeat the setup for each further account. Pick a lowercase name such as `personal` and create `/etc/cloudclaude/<name>.yaml` and `/etc/cloudclaude/oauth/<name>`. Copy a gateway service in `compose.yaml` to `gateway-<name>` pointing at those paths, with its own compose profile. Add `<name>` to the account map in `ingress.conf`, reinstall it to `/etc/cloudclaude/ingress.conf`, and recreate the ingress service. Sign in to the intended account in the browser, start the service with `sudo docker compose --profile <name> up -d`, and run the smoke test with `single <name>`. Compare the Messages trace index of each account. Each should stay stable when you repeat the check, and the indices should differ between accounts.
