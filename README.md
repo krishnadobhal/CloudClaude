@@ -40,18 +40,24 @@ tailscale serve --bg http://127.0.0.1:8317
 On the Linux host (or inside WSL), install Claude Code, open a terminal in this folder, and paste the prompt below. Claude first asks how many Claude accounts and PCs you have, then does the setup and stops only when you must sign in to a Claude account. It does not run `tailscale serve` or commit anything.
 
 ```text
-Set up CloudClaude on this Linux host from README.md in this folder. First ask me two questions and wait for my answers: (a) which Claude accounts to add, as one short lowercase name per login (for example work, personal, team2), and (b) how many PCs will connect. Then run the commands yourself and stop only when I must act.
+Set up CloudClaude on this Linux host from README.md in this folder. First ask me three questions and wait for my answers: (a) which Claude accounts to add, as one short lowercase name per login (for example work, personal, team2), (b) how many PCs will connect, and (c) whether I also want the optional browser terminal (the "Use Claude Code in a browser" section) so tailnet devices can use Claude Code without installing anything. Only set up the browser terminal if I say yes. Then run the commands yourself and stop only when I must act.
 
 1. Check Docker Engine 28+, Docker Compose v2, curl, jq and Tailscale. Install what is missing (Docker from Docker's official apt repo) and tell me what you installed.
-2. Create /etc/cloudclaude with a config /etc/cloudclaude/<account>.yaml (from gateway.example.yaml) and an oauth/<account> folder for every account. Generate one token per PC with `openssl rand -hex 32`. Put all tokens in every account's access.api-keys and save them to /etc/cloudclaude/pc1.token, pc2.token and so on (mode 0600). Never print a token. Tell me the file paths instead.
+
+2. Create /etc/cloudclaude with a config /etc/cloudclaude/<account>.yaml (from gateway.example.yaml) and an oauth/<account> folder for every account. Generate one token per PC with `openssl rand -hex 32`. Put all tokens in every account's access.api-keys and save them to /etc/cloudclaude/pc1.token, pc2.token and so on (mode 0600). If I want the browser terminal, also generate one more token the same way, add it to every account's access.api-keys, and install it with `sudo install -m 0400 -o 1000 -g 1000` as /etc/cloudclaude/web.token. Never print a token. Tell me the file paths instead.
+
 3. Give every account its own gateway-<account> service in compose.yaml, copied from gateway-work and pointing at that account's config and oauth folder. Put every account except the first behind a compose profile. Add every account to the map in ingress.conf, then install it to /etc/cloudclaude/ingress.conf. Run `docker compose config --quiet` and pull the images.
+
 4. Sign in to each account in turn. Do NOT publish port 54545. Feed the callback to the login through a file instead, so a stale browser tab cannot break it:
      : > /tmp/cc-login.in
      (tail -n0 -f /tmp/cc-login.in | docker compose [--profile <account>] run --rm --no-deps -T gateway-<account> ./CLIProxyAPI -config /CLIProxyAPI/config.yaml -claude-login -no-browser) > /tmp/cc-login.log 2>&1 &
    Show me the claude.ai URL from /tmp/cc-login.log. I will sign in (a private window for each new account) and paste you the http://localhost:54545/callback?... address from the browser. The page will say "refused to connect". That is expected. Append the address to /tmp/cc-login.in, confirm "Claude authentication successful", then `pkill -f 'tail -n0 -f /tmp/cc-login.in'`. Check that every account's oauth folder holds a different Claude account.
-5. Start every account and the ingress with `docker compose up -d` (add each `--profile`). Run `nginx -t`, check /healthz for every account, and list /v1/models.
+
+5. Start every account and the ingress with `docker compose up -d` (add each `--profile`). Run `nginx -t`, check /healthz for every account, and list /v1/models. If I want the browser terminal, also run `docker compose --profile web up -d --build webterm` and check that it is running.
+
 6. Run smoke-linux.sh for each account with model claude-haiku-4-5-20251001 and pc1's token (wrap it in `script -qec` so the token prompt gets input). Report PASS or FAIL per account. A 429 means that Claude account is rate-limited by Anthropic. Report it and do not treat it as a gateway failure.
-7. Finish by printing the `tailscale serve --bg http://127.0.0.1:8317` command for me to run, and the environment variables each PC needs for each account (token file paths, not values).
+
+7. Finish by printing the `tailscale serve --bg http://127.0.0.1:8317` command for me to run, and the environment variables each PC needs for each account (token file paths, not values). If I want the browser terminal, also print `tailscale serve --bg --https=8443 http://127.0.0.1:7681` and the URL `https://<host>.<tailnet>.ts.net:8443/?arg=<account>`, and remind me never to use Funnel for it.
 ```
 
 On WSL, keep one `wsl -d <distro> -u root -e sleep infinity` session open during setup. WSL stops an idle distro after about 20 seconds and kills background logins.
@@ -158,6 +164,20 @@ export PATH="/path/to/CloudClaude:$PATH"
 
 Open a new terminal and run `claude-gateway work` or `claude-gateway personal`. Pass extra Claude Code options after the account, for example `work --version`.
 
+## Use Claude Code in a browser (optional)
+
+The `webterm` service runs Claude Code in a container on the gateway host and shows it in a browser terminal ([ttyd](https://github.com/tsl0922/ttyd)). Any device on your tailnet can use it without installing anything. Work happens in a Docker volume (`/workspace`), not on your laptop, so clone a repo from inside the session.
+
+Create one more token for it. Add the same token to `access.api-keys` of every account you want to reach from the browser, then recreate those gateways. The browser login is user `claude` with this token as the password. `1000` is the container's `node` user.
+
+```bash
+openssl rand -hex 32 | sudo install -m 0400 -o 1000 -g 1000 /dev/stdin /etc/cloudclaude/web.token
+sudo docker compose --profile web up -d --build webterm
+tailscale serve --bg --https=8443 http://127.0.0.1:7681
+```
+
+Open `https://device.tailnet.ts.net:8443/?arg=work` and replace `work` with another account name to use that route. Do not use Funnel: this page gives a shell and your Claude subscription to whoever can log in. The container has no Docker socket, no capabilities, and a read-only root. Its Claude sign-in state lives in the `home` volume. Run `sudo docker compose --profile web down -v` to delete the workspace.
+
 ## 4. Add more accounts
 
 Once the first account passes, repeat the setup for each further account. Pick a lowercase name such as `personal` and create `/etc/cloudclaude/<name>.yaml` and `/etc/cloudclaude/oauth/<name>`. Copy a gateway service in `compose.yaml` to `gateway-<name>` pointing at those paths, with its own compose profile. Add `<name>` to the account map in `ingress.conf`, reinstall it to `/etc/cloudclaude/ingress.conf`, and recreate the ingress service. Sign in to the intended account in the browser, start the service with `sudo docker compose --profile <name> up -d`, and run the smoke test with `single <name>`. Compare the Messages trace index of each account. Each should stay stable when you repeat the check, and the indices should differ between accounts.
@@ -192,6 +212,8 @@ sudo docker compose logs --no-color --no-log-prefix ingress |
 
 Remove the PC's token from every served config. Keep at least one valid token per active route. Recreate the changed services with `sudo docker compose up -d --no-deps --force-recreate gateway-work` and the equivalent command for any other changed gateway. Run the workstation check with `-Mode Revoked` and that route's `-Account`. The old token should return HTTP 401. Rerun the active check on the other PC. Shut down a route before clearing its entire access list because CLIProxyAPI treats an empty list as unconfigured. [Tagged access provider](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.3/internal/access/config_access/provider.go)
 
+To revoke or rotate the browser terminal token, remove it from every served config and recreate those gateways as above. Then stop the terminal with `sudo docker compose --profile web rm -sf webterm` and delete `/etc/cloudclaude/web.token`. To rotate, write a new token with the install command in the browser section, add it to each config, recreate the gateways, and run `sudo docker compose --profile web up -d --force-recreate webterm`. The old token then returns HTTP 401 and the browser login stops accepting it.
+
 ## Logging and storage
 
-CLIProxyAPI commercial mode disables request capture. Gateway Docker logs are disabled. Ingress records bounded metadata for requests marked with a valid proof ID. It strips the proof and account headers before forwarding. The gateway mounts only its server configuration and OAuth directory. Your harness and Claude Code can keep local conversation history. [Tagged middleware wiring](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.3/internal/api/server.go)
+CLIProxyAPI commercial mode disables request capture. Gateway Docker logs are disabled. Ingress records bounded metadata for requests marked with a valid proof ID. It strips the proof and account headers before forwarding. The gateway mounts only its server configuration and OAuth directory. The optional `webterm` container is separate. Besides the read-only `web.token`, it mounts the `home` volume (Claude Code sign-in state and conversation history) and the `workspace` volume (cloned repos and edits). Both persist across restarts until you run `docker compose --profile web down -v`. Its Docker logs are disabled. Your harness and Claude Code can keep local conversation history. [Tagged middleware wiring](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.3/internal/api/server.go)

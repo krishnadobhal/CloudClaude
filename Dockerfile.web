@@ -1,0 +1,11 @@
+FROM docker.io/library/node:22-bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ttyd git ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && npm install -g @anthropic-ai/claude-code@2.1.336 \
+ && npm cache clean --force
+RUN install -d -o node -g node /workspace
+COPY --chmod=0755 web.sh /usr/local/bin/web.sh
+USER node
+WORKDIR /workspace
+ENTRYPOINT ["/usr/local/bin/web.sh", "serve"]
